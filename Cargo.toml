@@ -34,7 +34,7 @@ tower-http = { version = "0.6", features = ["catch-panic"] }
 # a Mac the system allocator is used and the jemalloc series are absent.
 [target.'cfg(target_os = "linux")'.dependencies]
 tikv-jemallocator = { version = "0.7", features = ["profiling"], optional = true }
-tikv-jemalloc-ctl = { version = "0.7", features = ["stats"], optional = true }
+tikv-jemalloc-ctl = { version = "0.8", features = ["stats"], optional = true }
 # symbolize: function names are resolved in-process. Pyroscope does not
 # symbolise native addresses itself, so without it the heap flame graph is a
 # wall of hex.
@@ -53,7 +53,7 @@ jemalloc = ["dep:tikv-jemallocator", "dep:tikv-jemalloc-ctl", "dep:jemalloc_ppro
 # and jemalloc's own state.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 jemalloc_pprof = "0.9"
-tikv-jemalloc-ctl = "0.7"
+tikv-jemalloc-ctl = "0.8"
 
 [dev-dependencies]
 opentelemetry_sdk = { version = "0.33", features = ["testing"] }
