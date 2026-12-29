@@ -112,6 +112,9 @@ the route. Three things are the app's to get right:
 - **An error from `caller` is not "signed out".** It means accounts could not
   be asked. A page holding someone's data should answer 503.
 
+For something an app does with nobody there, such as sending a coach a
+reminder, `Accounts::allows` asks the same question by account id.
+
 Answers are kept for a minute, so that is how long a removed coach can still
 get in. If accounts is down, people seen within the last minute carry on until
 that minute is up, and after it `caller` is an error.

@@ -53,6 +53,10 @@ async fn api(State(api): State<Shared>, req: Request) -> Response {
         "/v1/token" => reply(StatusCode::BAD_REQUEST, json!({"error": "not valid"})),
         "/v1/caller" if body["token"] == "sess" && !api.ended => reply(StatusCode::OK, caller()),
         "/v1/caller" => reply(StatusCode::NOT_FOUND, json!({"error": "no such session"})),
+        "/v1/allows" => reply(
+            StatusCode::OK,
+            json!({"allowed": body["account"] == "coach" && body["owner"] == "sam"}),
+        ),
         "/v1/sign-out" => {
             api.ended = true;
             StatusCode::NO_CONTENT.into_response()
@@ -189,8 +193,11 @@ async fn asks_once_and_then_remembers() {
 #[tokio::test]
 async fn not_knowing_is_an_error_and_not_signed_out() {
     let (api, accounts) = start().await;
+    assert!(accounts.allows("coach", "x", "sam").await.unwrap());
+    assert!(!accounts.allows("sam", "x", "coach").await.unwrap());
     api.lock().unwrap().broken = true;
     assert!(accounts.caller(&signed_in()).await.is_err());
+    assert!(accounts.allows("coach", "x", "sam").await.is_err());
 }
 
 #[tokio::test]

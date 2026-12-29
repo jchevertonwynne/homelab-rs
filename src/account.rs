@@ -307,6 +307,27 @@ impl Accounts {
         }
     }
 
+    /// Whether the account `id` may do `permission` to the data of `owner`,
+    /// asked with no request to go by: for a reminder sent to a coach, say,
+    /// who may have been removed since asking for it. Not remembered, so do
+    /// not ask it on every request; [`Caller::can`] is for those.
+    pub async fn allows(&self, id: &str, permission: &str, owner: &str) -> Result<bool> {
+        #[derive(Deserialize)]
+        struct Reply {
+            allowed: bool,
+        }
+        let body = json!({ "account": id, "permission": permission, "owner": owner });
+        let (status, reply) = self.call(Method::POST, "/v1/allows", &body).await?;
+        match status {
+            StatusCode::OK => {
+                let reply: Reply =
+                    serde_json::from_slice(&reply).context("parse accounts' answer")?;
+                Ok(reply.allowed)
+            }
+            _ => Err(refused(status, &reply)),
+        }
+    }
+
     /// Replaces the settings this app keeps on the account the request is
     /// from. False if nobody is signed in. The values must be ones the
     /// manifest allows; anything else is an error.
