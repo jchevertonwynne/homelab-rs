@@ -8,6 +8,7 @@ every app emits them through here.
 | | |
 |---|---|
 | `access` | the Cloudflare Access identity header, and the hostname's allowlist |
+| `account` | signing people in with the accounts service, behind the `account` feature |
 | `logging` | JSON lines on stdout, with the active span's `trace_id` and `span_id` |
 | `trace` | OTLP/gRPC span export through tracing-opentelemetry, and a server span per request |
 | `metrics` | `http_request_duration_seconds` and `http_requests_in_flight`, plus `tokio_*`, `jemalloc_*` and `process_*` |
@@ -78,6 +79,46 @@ wrapper runs, so a request the wrapper refuses is still counted under its
 route. Routes in `excluded` (long-lived streams) never touch the histogram or
 the in-flight gauge.
 
+## An app with accounts
+
+For an app anyone may open and some people sign in to, the `account` feature
+is a client for the [accounts](https://github.com/jchevertonwynne/accounts)
+service.
+
+```toml
+homelab = { git = "https://github.com/jchevertonwynne/homelab-rs", tag = "v0.6.0", features = ["account"] }
+```
+
+`Accounts::declare` tells the service the app's roles and settings at startup.
+`Accounts::routes` adds `/auth/login`, `/auth/callback` and `/auth/logout`.
+`Accounts::caller` says who a request is from, and `Caller::can` whether they
+may do something to an account's data: anything to their own, and to someone
+else's what the role they were given allows.
+
+```rust
+let Some(caller) = accounts.caller(&headers).await? else {
+    return Redirect::to(&Accounts::login_path("/u/sam")).into_response();
+};
+if !caller.can("entries:read", &owner_id) { … }
+```
+
+It refuses nobody itself, as `access` does not: that stays in the app, beside
+the route. Three things are the app's to get right:
+
+- **It must not also use `access`.** On a hostname with no Access application,
+  the header that module reads is whatever the visitor sent.
+- **File data under `account.id`**, never the name, which is neither unique nor
+  fixed.
+- **An error from `caller` is not "signed out".** It means accounts could not
+  be asked. A page holding someone's data should answer 503.
+
+Answers are kept for a minute, so that is how long a removed coach can still
+get in. If accounts is down, people seen within the last minute carry on until
+that minute is up, and after it `caller` is an error.
+
+`examples/account.rs` is a whole app, and says how to run it against accounts
+locally.
+
 ## jemalloc and the heap profile
 
 On Linux, with the default `jemalloc` feature, linking this crate makes
@@ -147,3 +188,7 @@ itself by downcasting the subscriber, which a layer added later cannot allow.
 A panicking handler is a 500, counted and logged, where it was a reset
 connection. The span export queue holds 256 rather than the SDK's 2048, which
 it allocated up front.
+
+## What changed in v0.6
+
+The `account` feature, off by default. Nothing else changed.

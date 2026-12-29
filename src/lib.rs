@@ -6,6 +6,7 @@
 //!
 //! | | |
 //! |---|---|
+//! | `account` | signing in with the accounts service, behind the `account` feature |
 //! | [`access`] | the Cloudflare Access identity header, and the hostname's allowlist |
 //! | [`logging`] | JSON lines on stdout, with the active span's trace ids |
 //! | [`trace`] | OTLP/gRPC span export through tracing-opentelemetry, and a server span per request |
@@ -29,6 +30,8 @@ pub fn init(service: &'static str, otel_endpoint: &str) -> anyhow::Result<trace:
 }
 
 pub mod access;
+#[cfg(feature = "account")]
+pub mod account;
 #[cfg(all(feature = "jemalloc", target_os = "linux"))]
 mod alloc;
 pub mod etag;

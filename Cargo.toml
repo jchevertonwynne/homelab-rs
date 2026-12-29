@@ -1,6 +1,6 @@
 [package]
 name = "homelab"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 description = "Observability and serving for the homelab's axum services, matching homelab-go's signals"
 publish = false
@@ -29,6 +29,13 @@ opentelemetry-otlp = { version = "0.33", default-features = false, features = ["
 tracing-opentelemetry = "0.34"
 tower-http = { version = "0.7", features = ["catch-panic"] }
 
+# The accounts client (src/account.rs). Its only calls are plain HTTP inside
+# the cluster, so hyper's own client does, with no TLS stack.
+base64 = { version = "0.23", optional = true }
+getrandom = { version = "0.4", optional = true }
+http-body-util = { version = "0.1", optional = true }
+url = { version = "2", features = ["serde"], optional = true }
+
 # The allocator, its stats and its heap profiler. Linux only: jemalloc_pprof
 # reads /proc/self/maps, and the stats exist to be scraped in the cluster. On
 # a Mac the system allocator is used and the jemalloc series are absent.
@@ -45,6 +52,9 @@ ctor = { version = "1", optional = true }
 
 [features]
 default = ["jemalloc"]
+# Signing people in with the accounts service. Off by default: most apps have
+# no accounts.
+account = ["dep:base64", "dep:getrandom", "dep:http-body-util", "dep:url", "hyper-util/client-legacy", "hyper-util/http1"]
 # Off for an app that must keep the system allocator; the heap profile and
 # jemalloc_* series go with it.
 jemalloc = ["dep:tikv-jemallocator", "dep:tikv-jemalloc-ctl", "dep:jemalloc_pprof", "dep:ctor"]
@@ -54,6 +64,14 @@ jemalloc = ["dep:tikv-jemallocator", "dep:tikv-jemalloc-ctl", "dep:jemalloc_ppro
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 jemalloc_pprof = "0.10"
 tikv-jemalloc-ctl = "0.8"
+
+[[example]]
+name = "account"
+required-features = ["account"]
+
+[[test]]
+name = "account"
+required-features = ["account"]
 
 [dev-dependencies]
 opentelemetry_sdk = { version = "0.33", features = ["testing"] }
