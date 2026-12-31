@@ -3,7 +3,8 @@
 // homelab-rs at /auth/sharing.js, so every app has the same one.
 //
 //   <account-sharing></account-sharing>           all of it, for a settings page
-//   <account-sharing requests></account-sharing>  only what needs an answer
+//   <account-sharing requests></account-sharing>  only what needs an answer, or
+//                                                 is one they have not seen
 //
 // It uses the page's own styles: buttons get the classes in its `button` and
 // `quiet` attributes, and everything else a class starting `sharing-`. It is
@@ -20,7 +21,10 @@
     return el;
   };
 
-  const describe = ({ state, give, person: { name }, label }) => {
+  const describe = ({ state, give, fresh, person: { name }, label }) => {
+    if (fresh) {
+      return give ? `${name} said yes to being your ${label}` : `${name} said yes: you're their ${label}`;
+    }
     if (state === "on") return give ? `${name} is your ${label}` : `You're ${name}'s ${label}`;
     if (state === "asked") {
       return give
@@ -61,7 +65,9 @@
       const labels = new Map(roles.map((r) => [r.role, r.label]));
       const lines = sharing.map((s) => ({ ...s, label: labels.get(s.role) ?? s.role }));
       const onlyRequests = this.hasAttribute("requests");
-      const shown = onlyRequests ? lines.filter((l) => l.state === "asking") : lines;
+      const shown = onlyRequests
+        ? lines.filter((l) => l.fresh || l.state === "asking")
+        : lines.map((l) => ({ ...l, fresh: false }));
       const parts = [];
       if (shown.length) {
         parts.push(make("ul", { className: "sharing-list" }, ...shown.map((l) => this.line(l))));
@@ -88,11 +94,11 @@
 
     line(l) {
       const text = describe(l);
-      const buttons = {
+      const buttons = (l.fresh ? [["OK", "seen"]] : {
         on: [[l.give ? "Remove" : "Leave", "end"]],
         asked: [["Cancel", "end"]],
         asking: [["Accept", "accept"], ["Decline", "end"]],
-      }[l.state].map(([label, how]) => {
+      }[l.state]).map(([label, how]) => {
         const button = this.button(label, how !== "accept");
         button.setAttribute("aria-label", `${label}: ${text}`);
         button.onclick = () => this.send(how, { id: l.id }, button);
@@ -173,6 +179,8 @@
         this.render(problem);
         return;
       }
+      // Having read something changes nothing for the page.
+      if (how === "seen") return;
       document.dispatchEvent(new CustomEvent("sharingchange", { detail: how }));
     }
   }

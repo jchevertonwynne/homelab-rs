@@ -730,7 +730,7 @@ async fn share(
     headers: HeaderMap,
     Json(mut body): Json<Map<String, Value>>,
 ) -> Response {
-    if !["ask", "accept", "end"].contains(&&*how) {
+    if !["ask", "accept", "end", "seen"].contains(&&*how) {
         return no_store(StatusCode::NOT_FOUND);
     }
     if !same_origin(&headers, &accounts.0.config.app_url) {
