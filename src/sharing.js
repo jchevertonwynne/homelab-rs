@@ -67,8 +67,9 @@
         parts.push(make("ul", { className: "sharing-list" }, ...shown.map((l) => this.line(l))));
       }
       if (!onlyRequests && roles.length) {
-        if (people.length) parts.push(this.form(roles, people));
-        else parts.push(make("p", { textContent: "To share with someone, connect with them first." }));
+        const form = this.form(roles, people, sharing);
+        if (form) parts.push(form);
+        if (!people.length) parts.push(make("p", { textContent: "To share with someone, connect with them first." }));
         parts.push(
           make(
             "p",
@@ -105,18 +106,37 @@
       );
     }
 
-    form(roles, people) {
-      const who = make("select", {}, ...people.map((p) => new Option(p.name, p.id)));
-      who.setAttribute("aria-label", "Who to ask");
-      const what = make(
+    // Offers only what is neither shared nor waiting for an answer, so nobody
+    // is listed whom there is nothing left to ask. Null when that is everyone.
+    form(roles, people, sharing) {
+      const has = (id, role, give) =>
+        sharing.some((s) => s.person.id === id && s.role === role && s.give === give);
+      const left = new Map();
+      for (const { id } of people) {
+        const asks = roles
+          .flatMap((r) => [
+            [`to be my ${r.label}`, r.role, true],
+            [`to let me be their ${r.label}`, r.role, false],
+          ])
+          .filter(([, role, give]) => !has(id, role, give));
+        if (asks.length) left.set(id, asks);
+      }
+      if (!left.size) return null;
+      const who = make(
         "select",
         {},
-        ...roles.flatMap((r) => [
-          new Option(`to be my ${r.label}`, JSON.stringify({ role: r.role, give: true })),
-          new Option(`to let me be their ${r.label}`, JSON.stringify({ role: r.role, give: false })),
-        ]),
+        ...people.filter((p) => left.has(p.id)).map((p) => new Option(p.name, p.id)),
       );
+      who.setAttribute("aria-label", "Who to ask");
+      const what = make("select");
       what.setAttribute("aria-label", "What to ask");
+      who.onchange = () => {
+        const asks = left.get(who.value);
+        what.replaceChildren(
+          ...asks.map(([text, role, give]) => new Option(text, JSON.stringify({ role, give }))),
+        );
+      };
+      who.onchange();
       const button = this.button("Ask", false);
       button.type = "submit";
       const form = make("form", { className: "sharing-ask" }, who, what, button);
