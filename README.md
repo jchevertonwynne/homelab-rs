@@ -86,11 +86,12 @@ is a client for the [accounts](https://github.com/jchevertonwynne/accounts)
 service.
 
 ```toml
-homelab = { git = "https://github.com/jchevertonwynne/homelab-rs", tag = "v0.6.0", features = ["account"] }
+homelab = { git = "https://github.com/jchevertonwynne/homelab-rs", tag = "v0.7.0", features = ["account"] }
 ```
 
 `Accounts::declare` tells the service the app's roles and settings at startup.
-`Accounts::routes` adds `/auth/login`, `/auth/callback` and `/auth/logout`.
+`Accounts::on_deleted` gives the app the accounts that have been deleted, for it
+to delete what it holds of theirs. `Accounts::routes` adds `/auth/login`, `/auth/callback` and `/auth/logout`.
 `Accounts::caller` says who a request is from, and `Caller::can` whether they
 may do something to an account's data: anything to their own, and to someone
 else's what the role they were given allows.
@@ -103,12 +104,14 @@ if !caller.can("entries:read", &owner_id) { … }
 ```
 
 It refuses nobody itself, as `access` does not: that stays in the app, beside
-the route. Three things are the app's to get right:
+the route. Four things are the app's to get right:
 
 - **It must not also use `access`.** On a hostname with no Access application,
   the header that module reads is whatever the visitor sent.
 - **File data under `account.id`**, never the name, which is neither unique nor
   fixed.
+- **Delete what deleted accounts leave**, with `on_deleted`, everything filed under
+  their ids and anything about them on other people's.
 - **An error from `caller` is not "signed out".** It means accounts could not
   be asked. A page holding someone's data should answer 503.
 
@@ -195,3 +198,7 @@ it allocated up front.
 ## What changed in v0.6
 
 The `account` feature, off by default. Nothing else changed.
+
+## What changed in v0.7
+
+`Accounts::on_deleted`. An app with accounts must call it.

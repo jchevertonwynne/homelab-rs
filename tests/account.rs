@@ -39,7 +39,7 @@ async fn api(State(api): State<Shared>, req: Request) -> Response {
     assert_eq!(req.headers()[header::AUTHORIZATION], "Bearer app-token");
     let path = req.uri().path().to_string();
     let body = req.into_body().collect().await.unwrap().to_bytes();
-    let body: Value = serde_json::from_slice(&body).unwrap();
+    let body: Value = serde_json::from_slice(&body).unwrap_or_default();
     let mut api = api.lock().unwrap();
     api.calls.push((path.clone(), body.clone()));
     if api.broken {
@@ -57,6 +57,7 @@ async fn api(State(api): State<Shared>, req: Request) -> Response {
             StatusCode::OK,
             json!({"allowed": body["account"] == "coach" && body["owner"] == "sam"}),
         ),
+        "/v1/deleted" => reply(StatusCode::OK, json!({"accounts": ["gone", "coach"]})),
         "/v1/sign-out" => {
             api.ended = true;
             StatusCode::NO_CONTENT.into_response()
@@ -256,4 +257,20 @@ async fn declares_itself_until_it_is_heard() {
         sent,
         json!({"label": "Weight", "roles": {"coach": {"label": "Coach", "can": ["entries:read"]}}, "settings": {}})
     );
+}
+
+#[tokio::test]
+async fn deleted_accounts_are_forgotten() {
+    let (_api, accounts) = start().await;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    accounts.on_deleted(move |ids| {
+        let tx = tx.clone();
+        async move {
+            tx.send(ids)?;
+            Ok(())
+        }
+    });
+    let wait = std::time::Duration::from_secs(3);
+    let ids = tokio::time::timeout(wait, rx.recv()).await.unwrap();
+    assert_eq!(ids.unwrap(), ["gone", "coach"]);
 }

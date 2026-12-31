@@ -7,7 +7,8 @@
 //! with no Access application, the header `access` reads is whatever the
 //! visitor sent.
 //!
-//! An app makes one [`Accounts`], calls [`Accounts::declare`] at startup,
+//! An app makes one [`Accounts`], calls [`Accounts::declare`] and
+//! [`Accounts::on_deleted`] at startup,
 //! merges [`Accounts::routes`] into its router, and asks
 //! [`Accounts::caller`] who each request is from.
 //!
@@ -46,6 +47,8 @@ const FRESH: Duration = Duration::from_secs(60);
 const REMEMBERED: usize = 1000;
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_REPLY: usize = 1 << 20;
+/// How often to ask which accounts have been deleted.
+const DELETED_EVERY: Duration = Duration::from_secs(5 * 60);
 /// Long enough to find a password and a second factor.
 const SIGN_IN_SECONDS: i64 = 15 * 60;
 
@@ -247,6 +250,57 @@ impl Accounts {
         });
     }
 
+    /// Has `forget` delete everything the app holds of the accounts it is
+    /// given, which have been deleted. An app that keeps anything under an
+    /// account's id must call this at startup.
+    ///
+    /// It runs in the background, now and every few minutes, with every
+    /// account ever deleted rather than the new ones: an app that was down
+    /// catches up, and one restored from an old backup deletes the data again.
+    /// So `forget` must be cheap when there is nothing left to delete. If it
+    /// fails, that is logged and it is called again.
+    pub fn on_deleted<F, Fut>(&self, forget: F)
+    where
+        F: Fn(Vec<String>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<()>> + Send,
+    {
+        let accounts = self.clone();
+        tokio::spawn(async move {
+            loop {
+                let done = async {
+                    let ids = accounts.deleted().await?;
+                    if ids.is_empty() {
+                        return Ok(());
+                    }
+                    accounts
+                        .known()
+                        .retain(|_, (_, caller)| !ids.contains(&caller.account.id));
+                    forget(ids).await.context("delete their data")
+                };
+                if let Err(err) = done.await {
+                    tracing::warn!(error = format!("{err:#}"), "forgetting deleted accounts");
+                }
+                tokio::time::sleep(DELETED_EVERY).await;
+            }
+        });
+    }
+
+    async fn deleted(&self) -> Result<Vec<String>> {
+        #[derive(Deserialize)]
+        struct Reply {
+            accounts: Vec<String>,
+        }
+        let (status, reply) = self.call(Method::GET, "/v1/deleted", &Value::Null).await?;
+        match status {
+            StatusCode::OK => {
+                let reply: Reply =
+                    serde_json::from_slice(&reply).context("parse accounts' answer")?;
+                Ok(reply.accounts)
+            }
+            _ => Err(refused(status, &reply)),
+        }
+    }
+
     /// `GET /auth/login?next=/path`, `GET /auth/callback` and `POST
     /// /auth/logout`. They must be reachable signed out, so merge them outside
     /// whatever refuses a request with no caller.
@@ -376,7 +430,10 @@ impl Accounts {
             .uri(url.as_str())
             .header(header::AUTHORIZATION, self.0.authorization.clone())
             .header(header::CONTENT_TYPE, "application/json")
-            .body(Full::new(Bytes::from(body.to_string())))?;
+            .body(Full::new(match body {
+                Value::Null => Bytes::new(),
+                body => Bytes::from(body.to_string()),
+            }))?;
         // So that accounts' side of it is in the same trace.
         let context = tracing::Span::current().context();
         opentelemetry::global::get_text_map_propagator(|p| {
