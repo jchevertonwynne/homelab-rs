@@ -403,6 +403,30 @@ impl Accounts {
         }
     }
 
+    /// Which of `emails` the person the request is from signs in with: none if
+    /// nobody is signed in. For an app that filed things under addresses before
+    /// it had accounts, to find whose they are. It has to hold the address
+    /// already, as accounts never gives one out.
+    pub async fn owns(&self, headers: &HeaderMap, emails: &[String]) -> Result<Vec<String>> {
+        #[derive(Deserialize)]
+        struct Reply {
+            emails: Vec<String>,
+        }
+        let Some(session) = self.session(headers) else {
+            return Ok(vec![]);
+        };
+        let body = json!({ "token": session, "emails": emails });
+        let (status, reply) = self.call(Method::POST, "/v1/owns", &body).await?;
+        match status {
+            StatusCode::OK => {
+                let reply: Reply =
+                    serde_json::from_slice(&reply).context("parse accounts' answer")?;
+                Ok(reply.emails)
+            }
+            _ => Err(refused(status, &reply)),
+        }
+    }
+
     /// Replaces the settings this app keeps on the account the request is
     /// from. False if nobody is signed in. The values must be ones the
     /// manifest allows; anything else is an error.

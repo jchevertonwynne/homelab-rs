@@ -58,6 +58,9 @@ async fn api(State(api): State<Shared>, req: Request) -> Response {
             StatusCode::OK,
             json!({"allowed": body["account"] == "coach" && body["owner"] == "sam"}),
         ),
+        "/v1/owns" if body["token"] == "sess" => {
+            reply(StatusCode::OK, json!({"emails": [body["emails"][0]]}))
+        }
         "/v1/deleted" => reply(StatusCode::OK, json!({"accounts": ["gone", "coach"]})),
         "/v1/sharing" if body["token"] == "sess" => reply(
             StatusCode::OK,
@@ -203,6 +206,10 @@ async fn asks_once_and_then_remembers() {
 #[tokio::test]
 async fn not_knowing_is_an_error_and_not_signed_out() {
     let (api, accounts) = start().await;
+    let old = ["a@x.com", "b@x.com"].map(String::from);
+    let owns = async |headers| accounts.owns(&headers, &old).await.unwrap();
+    assert_eq!(owns(signed_in()).await, ["a@x.com"]);
+    assert_eq!(owns(HeaderMap::new()).await, [] as [String; 0]);
     assert!(accounts.allows("coach", "x", "sam").await.unwrap());
     assert!(!accounts.allows("sam", "x", "coach").await.unwrap());
     api.lock().unwrap().broken = true;
