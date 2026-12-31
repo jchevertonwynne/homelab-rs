@@ -30,6 +30,7 @@ fn caller() -> Value {
         "account": {"id": "coach", "name": "Alex"},
         "owner": false,
         "settings": {"unit": "kg"},
+        "people": [{"id": "sam", "name": "Sam"}],
         "access": [{"account": {"id": "sam", "name": "Sam"}, "role": "coach", "can": ["entries:read"]}],
         "expires_at": 4_000_000_000_i64,
     })
@@ -58,6 +59,14 @@ async fn api(State(api): State<Shared>, req: Request) -> Response {
             json!({"allowed": body["account"] == "coach" && body["owner"] == "sam"}),
         ),
         "/v1/deleted" => reply(StatusCode::OK, json!({"accounts": ["gone", "coach"]})),
+        "/v1/sharing" if body["token"] == "sess" => reply(
+            StatusCode::OK,
+            json!({"roles": [], "people": [], "sharing": []}),
+        ),
+        "/v1/sharing" => reply(StatusCode::NOT_FOUND, json!({"error": "no such session"})),
+        "/v1/sharing/accept" if body["id"] == "stale" => {
+            reply(StatusCode::CONFLICT, json!({"error": "changed"}))
+        }
         "/v1/sign-out" => {
             api.ended = true;
             StatusCode::NO_CONTENT.into_response()
@@ -273,4 +282,57 @@ async fn deleted_accounts_are_forgotten() {
     let wait = std::time::Duration::from_secs(3);
     let ids = tokio::time::timeout(wait, rx.recv()).await.unwrap();
     assert_eq!(ids.unwrap(), ["gone", "coach"]);
+}
+
+#[tokio::test]
+async fn sharing_is_asked_for_as_whoever_is_signed_in() {
+    let (api, accounts) = start().await;
+    let get = |cookie: &str| {
+        Request::builder()
+            .uri("/auth/sharing")
+            .header(header::COOKIE, cookie)
+    };
+    let mine = "__Host-weight-session=sess";
+    for cookie in ["x=1", "__Host-weight-session=ended"] {
+        let status = send(&accounts, get(cookie)).await.status();
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    let res = send(&accounts, get(mine)).await;
+    assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["site"], "https://accounts.test/");
+
+    let post = async |how: &str, origin: &str, body: Value| {
+        let app: Router = accounts.routes();
+        let req = Request::post(format!("/auth/sharing/{how}"))
+            .header(header::COOKIE, mine)
+            .header(header::ORIGIN, origin)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        app.oneshot(req).await.unwrap().status()
+    };
+    let here = "https://weight.test";
+    accounts.caller(&signed_in()).await.unwrap();
+    // Whoever the page says it is, it is the session that counts.
+    let ask = json!({"token": "someone else", "account": "sam", "role": "coach", "give": true});
+    assert_eq!(post("ask", here, ask.clone()).await, StatusCode::NO_CONTENT);
+    let sent = api.lock().unwrap().calls.last().unwrap().clone();
+    assert_eq!(sent.0, "/v1/sharing/ask");
+    assert_eq!(
+        (&sent.1["token"], &sent.1["give"]),
+        (&json!("sess"), &json!(true))
+    );
+    // What the caller may do is asked anew.
+    accounts.caller(&signed_in()).await.unwrap();
+    assert_eq!(calls(&api, "/v1/caller"), 2);
+
+    let elsewhere = "https://accounts.test";
+    assert_eq!(post("ask", elsewhere, ask).await, StatusCode::FORBIDDEN);
+    let stale = json!({"id": "stale"});
+    assert_eq!(post("accept", here, stale).await, StatusCode::CONFLICT);
+    let other = post("manifest", here, json!({})).await;
+    assert_eq!(other, StatusCode::NOT_FOUND);
+    assert_eq!(calls(&api, "/v1/sharing/ask"), 1);
 }

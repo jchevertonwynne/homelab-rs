@@ -201,4 +201,10 @@ The `account` feature, off by default. Nothing else changed.
 
 ## What changed in v0.7
 
-`Accounts::on_deleted`. An app with accounts must call it.
+- `Accounts::on_deleted`, which an app with accounts must call.
+- Sharing from inside the app. An app that declares roles loads
+  `/auth/sharing.js` and puts `<account-sharing>` on its settings page, and
+  `<account-sharing requests>` where people will see that they have been asked.
+  Both use the page's own styles; the top of `src/sharing.js` says how.
+- `Caller::people`, everyone the caller is connected with, for an app that
+  shares things one at a time instead.

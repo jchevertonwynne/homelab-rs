@@ -22,11 +22,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, anyhow, ensure};
-use axum::Router;
-use axum::extract::{Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
+use axum::{Json, Router};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http_body_util::{BodyExt as _, Full, Limited};
@@ -55,6 +55,9 @@ const SIGN_IN_SECONDS: i64 = 15 * 60;
 const LOGIN: &str = "/auth/login";
 const CALLBACK: &str = "/auth/callback";
 const LOGOUT: &str = "/auth/logout";
+const SHARING: &str = "/auth/sharing";
+/// Of a request to share something.
+const MAX_ASK: usize = 4 << 10;
 
 /// Where everything is.
 #[derive(Clone)]
@@ -118,6 +121,11 @@ pub struct Caller {
     /// had accounts belongs to; it is no right to anybody else's.
     pub owner: bool,
     pub settings: Map<String, Value>,
+    /// Everyone they are connected with at accounts, by name. It opens
+    /// nothing by itself: it is for an app to offer when the caller picks who
+    /// to share one thing with, such as a single list.
+    #[serde(default)]
+    pub people: Vec<Person>,
     /// The other people whose data in this app the caller may use.
     pub access: Vec<Access>,
     /// Unix seconds.
@@ -305,6 +313,13 @@ impl Accounts {
     /// /auth/logout`. They must be reachable signed out, so merge them outside
     /// whatever refuses a request with no caller.
     ///
+    /// Also what the page needs to let people share what they have in this app:
+    /// `GET /auth/sharing.js`, which makes the element `<account-sharing>`
+    /// work, and the routes under `/auth/sharing` that it calls. An app that
+    /// declares roles puts that element on its settings page, and one with the
+    /// attribute `requests` wherever people will see it, since that is how they
+    /// find out they have been asked.
+    ///
     /// Signing out ends the session with this app. The person is still signed
     /// in to accounts, so signing in again asks them nothing.
     pub fn routes<S: Clone + Send + Sync + 'static>(&self) -> Router<S> {
@@ -312,6 +327,12 @@ impl Accounts {
             .route(LOGIN, get(login))
             .route(CALLBACK, get(callback))
             .route(LOGOUT, post(logout))
+            .route("/auth/sharing.js", get(sharing_script))
+            .route(SHARING, get(sharing))
+            .route(
+                &format!("{SHARING}/{{how}}"),
+                post(share).layer(DefaultBodyLimit::max(MAX_ASK)),
+            )
             .with_state(self.clone())
     }
 
@@ -673,6 +694,87 @@ async fn logout(State(accounts): State<Accounts>, headers: HeaderMap) -> Respons
     res
 }
 
+async fn sharing_script() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=300"),
+        ],
+        include_str!("sharing.js"),
+    )
+}
+
+/// What the caller shares in this app, and is waiting to: accounts' answer,
+/// with where to connect with more people.
+async fn sharing(State(accounts): State<Accounts>, headers: HeaderMap) -> Response {
+    let Some(session) = accounts.session(&headers) else {
+        return signed_out();
+    };
+    let body = json!({ "token": session });
+    let reply = match accounts.call(Method::POST, "/v1/sharing", &body).await {
+        Ok((StatusCode::OK, reply)) => reply,
+        Ok((StatusCode::NOT_FOUND, _)) => return signed_out(),
+        Ok((status, reply)) => return unavailable(refused(status, &reply)),
+        Err(err) => return unavailable(err),
+    };
+    match serde_json::from_slice::<Map<String, Value>>(&reply) {
+        Ok(mut reply) => {
+            let site = accounts.0.config.accounts_url.as_str();
+            reply.insert("site".into(), site.into());
+            no_store(Json(reply))
+        }
+        Err(err) => unavailable(err.into()),
+    }
+}
+
+/// Asks someone, or accepts or ends one line of what `sharing` gave.
+async fn share(
+    State(accounts): State<Accounts>,
+    Path(how): Path<String>,
+    headers: HeaderMap,
+    Json(mut body): Json<Map<String, Value>>,
+) -> Response {
+    if !["ask", "accept", "end"].contains(&&*how) {
+        return no_store(StatusCode::NOT_FOUND);
+    }
+    if !same_origin(&headers, &accounts.0.config.app_url) {
+        tracing::warn!("refusing a cross-origin request to share");
+        return crate::http::error(StatusCode::FORBIDDEN, "cross-origin request refused");
+    }
+    let Some(session) = accounts.session(&headers) else {
+        return signed_out();
+    };
+    // Over anything the page sent: this is what says who is asking.
+    body.insert("token".into(), session.clone().into());
+    let path = format!("/v1/sharing/{how}");
+    match accounts.call(Method::POST, &path, &body.into()).await {
+        Ok((StatusCode::NO_CONTENT, _)) => {
+            // What they may do has changed. It takes the other one up to a
+            // minute to notice.
+            accounts.forget(&session);
+            no_store(StatusCode::NO_CONTENT)
+        }
+        Ok((StatusCode::NOT_FOUND, _)) => signed_out(),
+        Ok((status @ (StatusCode::CONFLICT | StatusCode::UNPROCESSABLE_ENTITY), reply)) => {
+            no_store((status, reason(&reply)))
+        }
+        Ok((status, reply)) => unavailable(refused(status, &reply)),
+        Err(err) => unavailable(err),
+    }
+}
+
+fn signed_out() -> Response {
+    no_store(crate::http::error(StatusCode::UNAUTHORIZED, "signed out"))
+}
+
+fn unavailable(err: anyhow::Error) -> Response {
+    tracing::error!(error = format!("{err:#}"), "sharing");
+    no_store(crate::http::error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "accounts can't be reached",
+    ))
+}
+
 /// Whether the request says it came from this app's own pages. SameSite=Lax
 /// does not settle it: the other apps on the domain are the same site. Every
 /// browser sends one of these headers with a POST.
@@ -726,6 +828,7 @@ mod tests {
             account: person("coach"),
             owner: true,
             settings: Map::new(),
+            people: vec![],
             access: vec![Access {
                 account: person("sam"),
                 role: "coach".into(),
