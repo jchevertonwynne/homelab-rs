@@ -694,14 +694,10 @@ async fn logout(State(accounts): State<Accounts>, headers: HeaderMap) -> Respons
     res
 }
 
-async fn sharing_script() -> impl IntoResponse {
-    (
-        [
-            (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
-            (header::CACHE_CONTROL, "public, max-age=300"),
-        ],
-        include_str!("sharing.js"),
-    )
+async fn sharing_script(headers: HeaderMap) -> Response {
+    let file = include_bytes!("sharing.js");
+    let kind = "text/javascript; charset=utf-8";
+    crate::etag::serve_bytes(&headers, kind, file, &crate::etag::of(file))
 }
 
 /// What the caller shares in this app, and is waiting to: accounts' answer,
