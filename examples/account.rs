@@ -41,6 +41,7 @@ async fn main() -> anyhow::Result<()> {
             },
         )]
         .into(),
+        ..Default::default()
     });
     let app = Router::new()
         .route("/", get(index))

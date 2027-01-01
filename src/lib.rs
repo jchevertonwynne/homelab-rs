@@ -14,6 +14,7 @@
 //! | [`http`] | wires the two middlewares onto a router, and turns a panic into a 500 |
 //! | [`serve`] | an HTTP/1 server with timeouts, and shutdown on SIGINT/SIGTERM |
 //! | [`etag`] | strong ETags over embedded assets, so a repeat request costs a 304 |
+//! | `push` | notifications to phones, behind the `push` feature |
 //! | [`profiling`] | a pprof heap profile on its own listener, for Alloy |
 //!
 //! With the default `jemalloc` feature, on Linux, linking this crate also makes
@@ -39,6 +40,8 @@ pub mod http;
 pub mod logging;
 pub mod metrics;
 pub mod profiling;
+#[cfg(feature = "push")]
+pub mod push;
 mod runtime;
 pub mod serve;
 pub mod trace;

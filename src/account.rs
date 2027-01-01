@@ -82,6 +82,20 @@ pub struct Manifest {
     pub label: String,
     pub roles: BTreeMap<String, Role>,
     pub settings: BTreeMap<String, Setting>,
+    /// What [`Accounts::notify`] can be about, for people to choose from.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub notices: BTreeMap<String, Notice>,
+}
+
+/// A kind of notification. Nobody gets one until they choose to.
+#[derive(Clone, Debug, Serialize)]
+pub struct Notice {
+    /// What they would be told: "When a client hasn't weighed in for 3 days".
+    pub label: String,
+    /// The permission it takes over somebody's data to be told about them. None
+    /// for something people are told about themselves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub needs: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -399,6 +413,30 @@ impl Accounts {
                     serde_json::from_slice(&reply).context("parse accounts' answer")?;
                 Ok(reply.allowed)
             }
+            _ => Err(refused(status, &reply)),
+        }
+    }
+
+    /// Notifies people about `about`, an account: everyone who has the permission
+    /// the notice `kind` needs over their data, or if it needs none, them. Only
+    /// those who have chosen to be told. `{name}` in either text is replaced by
+    /// the name of the one it is about, and `path` is where tapping it goes in
+    /// this app.
+    ///
+    /// Ok means accounts has it to send, not that anyone was reached.
+    pub async fn notify(
+        &self,
+        kind: &str,
+        about: &str,
+        title: &str,
+        body: &str,
+        path: &str,
+    ) -> Result<()> {
+        let message =
+            json!({ "kind": kind, "about": about, "title": title, "body": body, "path": path });
+        let (status, reply) = self.call(Method::POST, "/v1/notify", &message).await?;
+        match status {
+            StatusCode::NO_CONTENT => Ok(()),
             _ => Err(refused(status, &reply)),
         }
     }

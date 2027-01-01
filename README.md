@@ -208,3 +208,11 @@ The `account` feature, off by default. Nothing else changed.
   Both use the page's own styles; the top of `src/sharing.js` says how.
 - `Caller::people`, everyone the caller is connected with, for an app that
   shares things one at a time instead.
+
+## What changed in v0.8
+
+- The `push` feature: notifications to phones, out of warmups.
+- `Accounts::notify`, for telling people something while nobody is there, and
+  `Manifest::notices`, which says what about. Accounts holds the phones and what
+  each person wants, so an app holds neither. An app that builds its `Manifest`
+  in full needs the new field.

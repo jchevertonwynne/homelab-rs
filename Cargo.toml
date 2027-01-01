@@ -1,6 +1,6 @@
 [package]
 name = "homelab"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 description = "Observability and serving for the homelab's axum services, matching homelab-go's signals"
 publish = false
@@ -36,6 +36,16 @@ getrandom = { version = "0.4", optional = true }
 http-body-util = { version = "0.1", optional = true }
 url = { version = "2", features = ["serde"], optional = true }
 
+# Web push (src/push.rs), all pure Rust, and an HTTPS client with its roots
+# compiled in, since a scratch image has no CA store. ring rather than
+# aws-lc-rs, which would want cmake to cross-compile.
+p256 = { version = "0.14", features = ["ecdh", "ecdsa"], optional = true }
+aes-gcm = { version = "0.11", optional = true }
+hkdf = { version = "0.13", optional = true }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"], optional = true }
+webpki-roots = { version = "1", optional = true }
+
 # The allocator, its stats and its heap profiler. Linux only: jemalloc_pprof
 # reads /proc/self/maps, and the stats exist to be scraped in the cluster. On
 # a Mac the system allocator is used and the jemalloc series are absent.
@@ -55,6 +65,8 @@ default = ["jemalloc"]
 # Signing people in with the accounts service. Off by default: most apps have
 # no accounts.
 account = ["dep:base64", "dep:getrandom", "dep:http-body-util", "dep:url", "hyper-util/client-legacy", "hyper-util/http1"]
+# Sending notifications to phones.
+push = ["dep:base64", "dep:getrandom", "dep:p256", "dep:aes-gcm", "dep:hkdf", "dep:reqwest", "dep:rustls", "dep:webpki-roots"]
 # Off for an app that must keep the system allocator; the heap profile and
 # jemalloc_* series go with it.
 jemalloc = ["dep:tikv-jemallocator", "dep:tikv-jemalloc-ctl", "dep:jemalloc_pprof", "dep:ctor"]
