@@ -40,6 +40,13 @@ use sha2::{Digest as _, Sha256};
 use tracing_opentelemetry::OpenTelemetrySpanExt as _;
 use url::Url;
 
+/// The cookie accounts sets for the whole domain while somebody is signed in to
+/// it. It is not for anything but deciding whether to ask.
+const SIGNED_IN_HINT: &str = "accounts-signed-in";
+/// The cookie that says not to sign them in without being asked to.
+const STAY_OUT: &str = "signed-out";
+/// As long as a browser will keep one.
+const STAY_OUT_SECONDS: i64 = 400 * 24 * 60 * 60;
 /// How long an answer about a session is believed.
 const FRESH: Duration = Duration::from_secs(60);
 /// Remembered sessions, past which stale ones are dropped. Only real sessions
@@ -335,7 +342,8 @@ impl Accounts {
     /// find out they have been asked.
     ///
     /// Signing out ends the session with this app. The person is still signed
-    /// in to accounts, so signing in again asks them nothing.
+    /// in to accounts, so signing in again asks them nothing, but it takes them
+    /// pressing the button: see [`sign_in_quietly`](Accounts::sign_in_quietly).
     pub fn routes<S: Clone + Send + Sync + 'static>(&self) -> Router<S> {
         Router::new()
             .route(LOGIN, get(login))
@@ -357,6 +365,22 @@ impl Accounts {
             .append_pair("next", next)
             .finish();
         format!("{LOGIN}?{query}")
+    }
+
+    /// For someone the front page would welcome as a stranger, when
+    /// [`caller`](Accounts::caller) gives None: if they are signed in to
+    /// accounts, the redirect that signs them in here as well and brings them
+    /// back to `next`, asking nothing. If it turns out that they are not, they
+    /// come back just the same, and this gives None.
+    ///
+    /// It goes by a cookie that accounts sets for the whole domain, which says
+    /// that somebody is signed in and nothing about who. So a visitor who has
+    /// never had an account is sent nowhere. Nor is anyone who signed out of
+    /// this app, until they sign in to it again.
+    pub fn sign_in_quietly(&self, headers: &HeaderMap, next: &str) -> Option<Response> {
+        let signed_in = any_cookie(headers, SIGNED_IN_HINT).is_some();
+        let stay_out = self.get_cookie(headers, STAY_OUT).is_some();
+        (signed_in && !stay_out).then(|| begin(self, next, true))
     }
 
     /// Who the request is from; None if nobody is signed in.
@@ -557,15 +581,7 @@ impl Accounts {
     }
 
     fn get_cookie(&self, headers: &HeaderMap, base: &str) -> Option<String> {
-        let name = self.cookie(base);
-        headers
-            .get_all(header::COOKIE)
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-            .flat_map(|v| v.split(';'))
-            .filter_map(|pair| pair.trim().split_once('='))
-            .find(|(n, v)| *n == name && !v.is_empty())
-            .map(|(_, v)| v.to_string())
+        any_cookie(headers, &self.cookie(base))
     }
 
     /// `value` must be base64url: nothing here escapes it.
@@ -586,6 +602,17 @@ impl Accounts {
     fn redirect_uri(&self) -> Result<String> {
         Ok(self.0.config.app_url.join(CALLBACK)?.into())
     }
+}
+
+fn any_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(n, v)| *n == name && !v.is_empty())
+        .map(|(_, v)| v.to_string())
 }
 
 /// Carries a trace onto an outgoing request.
@@ -648,10 +675,16 @@ struct Login {
 }
 
 async fn login(State(accounts): State<Accounts>, Query(q): Query<Login>) -> Response {
+    begin(&accounts, &q.next, false)
+}
+
+/// Sends the browser to accounts. `quiet` has it sent straight back if nobody
+/// is signed in there, and not asked to.
+fn begin(accounts: &Accounts, next: &str, quiet: bool) -> Response {
     let pending = Pending {
         state: random(),
         verifier: random(),
-        next: local(&q.next).to_string(),
+        next: local(next).to_string(),
     };
     let config = &accounts.0.config;
     let (Ok(mut url), Ok(redirect_uri)) = (
@@ -666,6 +699,9 @@ async fn login(State(accounts): State<Accounts>, Query(q): Query<Login>) -> Resp
         .append_pair("redirect_uri", &redirect_uri)
         .append_pair("state", &pending.state)
         .append_pair("code_challenge", &challenge);
+    if quiet {
+        url.query_pairs_mut().append_pair("quiet", "true");
+    }
     let value = URL_SAFE_NO_PAD.encode(json!(pending).to_string());
     let mut res = no_store(Redirect::to(url.as_str()));
     accounts.set_cookie(&mut res, "signin", &value, SIGN_IN_SECONDS);
@@ -678,6 +714,9 @@ struct Callback {
     code: String,
     #[serde(default)]
     state: String,
+    /// Instead of a code, when a quiet sign-in found nobody.
+    #[serde(default)]
+    error: String,
 }
 
 async fn callback(
@@ -694,6 +733,14 @@ async fn callback(
     let Some(pending) = pending else {
         return failed(StatusCode::BAD_REQUEST);
     };
+    if !q.error.is_empty() {
+        let mut res = no_store(Redirect::to(local(&pending.next)));
+        accounts.set_cookie(&mut res, "signin", "", 0);
+        // accounts has taken its cookie back, but were it still there this
+        // would go round for ever.
+        accounts.set_cookie(&mut res, STAY_OUT, "1", 60);
+        return res;
+    }
     let (token, caller) = match accounts.redeem(&q.code, &pending.verifier).await {
         Ok(Some(session)) => session,
         Ok(None) => return failed(StatusCode::BAD_REQUEST),
@@ -705,6 +752,7 @@ async fn callback(
     let mut res = no_store(Redirect::to(local(&pending.next)));
     accounts.set_cookie(&mut res, "signin", "", 0);
     accounts.set_cookie(&mut res, "session", &token, caller.expires_at - now());
+    accounts.set_cookie(&mut res, STAY_OUT, "", 0);
     res
 }
 
@@ -753,6 +801,8 @@ async fn logout(State(accounts): State<Accounts>, headers: HeaderMap) -> Respons
     }
     let mut res = no_store(Redirect::to("/"));
     accounts.set_cookie(&mut res, "session", "", 0);
+    // They meant it, though they are still signed in to accounts.
+    accounts.set_cookie(&mut res, STAY_OUT, "1", STAY_OUT_SECONDS);
     res
 }
 

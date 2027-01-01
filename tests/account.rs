@@ -170,7 +170,11 @@ async fn signs_in_and_returns_to_the_page() {
     assert_eq!(location(&res), "/u/sam?tab=log");
     assert_eq!(
         cookies(&res),
-        ["__Host-weight-signin=", "__Host-weight-session=sess"]
+        [
+            "__Host-weight-signin=",
+            "__Host-weight-session=sess",
+            "__Host-weight-signed-out="
+        ]
     );
     let api = api.lock().unwrap();
     let sent = &api.calls.last().unwrap().1;
@@ -237,7 +241,10 @@ async fn signs_out_only_from_its_own_pages() {
         assert_eq!(res.status(), StatusCode::FORBIDDEN);
     }
     let res = send(&accounts, post("origin", "https://weight.test")).await;
-    assert_eq!(cookies(&res), ["__Host-weight-session="]);
+    assert_eq!(
+        cookies(&res),
+        ["__Host-weight-session=", "__Host-weight-signed-out=1"]
+    );
     assert_eq!(calls(&api, "/v1/sign-out"), 1);
     // Not remembered past it.
     assert_eq!(accounts.caller(&signed_in()).await.unwrap(), None);
@@ -342,4 +349,54 @@ async fn sharing_is_asked_for_as_whoever_is_signed_in() {
     let other = post("manifest", here, json!({})).await;
     assert_eq!(other, StatusCode::NOT_FOUND);
     assert_eq!(calls(&api, "/v1/sharing/ask"), 1);
+}
+
+#[tokio::test]
+async fn someone_signed_in_to_accounts_is_signed_in_without_asking() {
+    let (_, accounts) = start().await;
+    let hint = "accounts-signed-in=1";
+    // A stranger is left alone.
+    assert!(accounts.sign_in_quietly(&HeaderMap::new(), "/").is_none());
+
+    let res = accounts
+        .sign_in_quietly(&with_cookie(hint), "/plan?x=1")
+        .unwrap();
+    let to: Url = location(&res).parse().unwrap();
+    assert!(to.query_pairs().any(|(k, v)| k == "quiet" && v == "true"));
+    let (_, state) = to.query_pairs().find(|(k, _)| k == "state").unwrap();
+    let pending = cookies(&res).remove(0);
+    let back = |query: &str| {
+        Request::builder()
+            .uri(format!("/auth/callback?state={state}&{query}"))
+            .header(header::COOKIE, &pending)
+    };
+
+    // Signed in there, and so here.
+    let res = send(&accounts, back("code=good")).await;
+    assert_eq!(location(&res), "/plan?x=1");
+    assert!(cookies(&res).contains(&"__Host-weight-session=sess".to_string()));
+    assert!(cookies(&res).contains(&"__Host-weight-signed-out=".to_string()));
+
+    // Not after all: back to the page, and not round again.
+    let res = send(&accounts, back("error=signed_out")).await;
+    assert_eq!(location(&res), "/plan?x=1");
+    let out = "__Host-weight-signed-out=1";
+    assert!(cookies(&res).contains(&out.to_string()));
+    let both = with_cookie(&format!("{hint}; {out}"));
+    assert!(accounts.sign_in_quietly(&both, "/").is_none());
+
+    // An error is only believed of a sign-in this browser started.
+    let other = Request::builder().uri("/auth/callback?state=x&error=signed_out");
+    assert_eq!(
+        send(&accounts, other).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    // Signing out is meant.
+    let out_of_it = Request::builder()
+        .method("POST")
+        .uri("/auth/logout")
+        .header("sec-fetch-site", "same-origin")
+        .header(header::COOKIE, "__Host-weight-session=sess");
+    assert!(cookies(&send(&accounts, out_of_it).await).contains(&out.to_string()));
 }
